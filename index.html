@@ -126,7 +126,7 @@ textarea{width:100%;min-height:110px;background:var(--surface);border:1px solid 
 .seg.wrap{flex-wrap:wrap}
 @media(max-width:560px){.brow{grid-template-columns:minmax(0,1fr) auto}.brow .bmain{grid-column:1/-1}.brow .step{justify-self:end}.brow.lite{grid-template-columns:minmax(0,1fr) auto}.brow.lite .bmain{grid-column:auto}}
 input[type=checkbox]{width:auto;accent-color:var(--accent)}
-.row.acct{flex-wrap:wrap;gap:8px 12px}.row.bill{flex-wrap:wrap;gap:8px 12px}.bill .grow{flex:1 1 180px}.row select.bsel{width:auto;max-width:170px;flex:0 1 170px}.acct .grow{flex:1 1 200px}
+.row.acct{flex-wrap:wrap;gap:8px 12px}.row.imp{flex-wrap:wrap;gap:8px 12px}.imp .grow{flex:1 1 220px}.row.imp select{width:auto;max-width:200px;flex:0 1 200px}.row.dim{opacity:.6}.row.bill{flex-wrap:wrap;gap:8px 12px}.bill .grow{flex:1 1 180px}.row select.bsel{width:auto;max-width:170px;flex:0 1 170px}.acct .grow{flex:1 1 200px}
 .check{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
 .hright{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .banner b{color:var(--ink)}.banner .btn{margin:8px 8px 0 0}
@@ -470,6 +470,7 @@ function vMoney(){
     <button class="btn primary" type="submit">${et?'Save':'Add'}</button>${et?'<button class="btn" type="button" data-act="canceledit">Cancel</button>':''}
    </form><div class="small neg" id="txMsg" role="alert"></div>
    ${acc.length?'':'<p class="small muted" style="margin:8px 0 0">Add accounts in the Accounts tab to pick one here and have its balance update.</p>'}</section>
+  ${vImport()}
   <section class="card"><header><h2>${esc(mLabel(M,true))}</h2><span class="muted small num">${list.length} transactions${VIEW?` · in ${usd2(inSum)} · out ${usd2(outSum)}`:''}</span></header>
    ${list.length?list.map(rowTx).join(''):'<div class="empty">Nothing logged this month yet. Add the first transaction above.</div>'}
   </section></div>`;
@@ -706,7 +707,7 @@ try{if(CFG.supabaseUrl)CFG.supabaseUrl=new URL(String(CFG.supabaseUrl).trim()).o
 if(CFG.supabaseKey)CFG.supabaseKey=String(CFG.supabaseKey).trim();
 const SYNC={sb:null,session:null,configured:!!(CFG.supabaseUrl&&CFG.supabaseKey&&window.supabase),ready:false,needSetup:false,offline:false,flushing:false,dirty:false,err:'',base:{},seen:null,started:false,deferred:false,timer:null,ft:null,retry:null};
 const LS_BASE='familyBudget.base.v1',LS_SEEN='familyBudget.seen.v1',LS_SYNCED='familyBudget.synced.v1';
-const SET_KEYS=['v','sample','people','strategy','extra','tips','budget','history','acctHistory','lastSnap','cardHistory'];
+const SET_KEYS=['v','sample','people','strategy','extra','tips','budget','history','acctHistory','lastSnap','cardHistory','rules'];
 const COLLS=['tx','bills','debts','accounts'];
 const J=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,kk)=>(o[kk]=x[kk],o),{}):x);
 const clone=x=>x===undefined?undefined:JSON.parse(JSON.stringify(x));
@@ -904,6 +905,136 @@ function render(){
 }
 function go(t){TAB=t;try{history.replaceState(null,'','#'+t)}catch(e){location.hash=t}render();window.scrollTo(0,0)}
 
+/* ---------- bank import ---------- */
+let IMP=null,IMPMSG='',IMPERR='',impAcctSel='';
+const IMP_CATS=()=>EXP_CATS.concat(BILL_CATS.filter(c=>!EXP_CATS.includes(c)),['Debt payment']);
+const DEFCAT=[
+ [/DONATION|CH JESUSCHRIST|TITHING/,'Donations'],
+ [/TRANSFER TO [A-Z' .-]+ \*+\d+/,'Kids'],
+ [/ALLSTATE|GEICO|STATE FARM|PROGRESSIVE|INSURANCE|LIBERTY MUTUAL/,'Insurance'],
+ [/UTOPIA|COMCAST|XFINITY|T-MOBILE|VERIZON|AT&T|MINT MOBILE|CENTURYLINK/,'Phone & internet'],
+ [/UTILIT|ROCKY MOUNTAIN POWER|DOMINION|QUESTAR|SEWER|ELECTRIC/,'Utilities'],
+ [/MORTGAGE|\bHOA\b|\bRENT\b/,'Housing'],
+ [/AMAZON PRIME|AMZN\.COM\/BILL|NETFLIX|SPOTIFY|HULU|DISNEY|YOUTUBE|APPLE\.COM\/BILL|ICLOUD|GOOGLE \*/,'Subscriptions'],
+ [/MAVERIK|CHEVRON|SHELL|SINCLAIR|FLYING J|HOLIDAY OIL|PHILLIPS 66|CONOCO|EXXON|CIRCLE K|7-ELEVEN|\bFUEL\b/,'Gas'],
+ [/COSTCO|SMITH'?S|WINCO|KROGER|HARMONS|ALDI|TRADER JOE|SPROUTS|GROCER|SAFEWAY/,'Groceries'],
+ [/CHILI|ZUPAS|NOODLES|MCDONALD|WENDY|TACO|PIZZA|SUBWAY|STARBUCKS|CHICK-FIL|CAFE|PANDA|COOKOUT|JAMBA|DUTCH BROS|CULVER|RESTAURANT|GRILL|BURGER|KFC|SONIC|CRUMBL|DOORDASH|UBER EAT|GRUBHUB/,'Dining'],
+ [/PHARMACY|WALGREEN|\bCVS\b|DENTAL|DENTIST|CLINIC|HOSPITAL|MEDICAL|URGENT CARE/,'Health'],
+ [/AMAZON|LOWE'?S|HOME DEPOT|WALMART|TARGET|IKEA|DOLLAR TREE|HARDWARE/,'Household'],
+ [/MOVIE|CINEMA|THEATER|STEAM|XBOX|PLAYSTATION|NINTENDO|TICKET|BOWL|ARCADE/,'Fun']];
+function impKey(d){
+  let t=d.toUpperCase().replace(/\s+/g,' ').trim();
+  const P=/^(RECURRING WITHDRAWAL BILL PAYMENT|WITHDRAWAL DEBIT CARD|WITHDRAWAL ACH|HOME BANKING (?:DEPOSIT|WITHDRAWAL)|POS WITHDRAWAL|POS PURCHASE|CARD PURCHASE|ACH WITHDRAWAL|ACH DEPOSIT|DEBIT CARD|WITHDRAWAL|DEPOSIT)\s+/;
+  for(let g=0;g<3&&P.test(t);g++)t=t.replace(P,'');
+  const w=t.split(/[\s*#\/]+/).filter(x=>x&&!/\d/.test(x)&&/[A-Z]/.test(x)).map(x=>x.replace(/[^A-Z'&.]/g,'')).filter(Boolean);
+  return w.slice(0,2).join(' ')||'BANK ITEM';
+}
+const impTitle=k=>k.toLowerCase().replace(/(^|[\s.])([a-z])/g,(m,a,b)=>a+b.toUpperCase());
+function impCat(desc,dir,key){
+  S.rules=S.rules||{};
+  if(S.rules[key])return S.rules[key];
+  const u=desc.toUpperCase();
+  if(dir==='in')return /PAYROLL|DIRECT DEP|SALARY/.test(u)?'Paycheck':'Other';
+  for(const [re,c] of DEFCAT)if(re.test(u))return c;
+  return 'Other';
+}
+function parseCSV(t){const out=[];let row=[],f='',q=false;
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c==='"'){if(t[i+1]==='"'){f+='"';i++}else q=false}else f+=c}
+    else if(c==='"')q=true;else if(c===','){row.push(f);f=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&t[i+1]==='\n')i++;row.push(f);out.push(row);row=[];f=''}
+    else f+=c}
+  if(f!==''||row.length){row.push(f);out.push(row)}return out}
+function impDate(s){s=(s||'').trim();let m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);if(m)return m[1]+'-'+pad(+m[2])+'-'+pad(+m[3]);
+  m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);if(m){let y=+m[3];if(y<100)y+=2000;return y+'-'+pad(+m[1])+'-'+pad(+m[2])}return ''}
+const dayDiff=(a,b)=>Math.round((new Date(a)-new Date(b))/864e5);
+const impNum=v=>{v=(v||'').toString().trim();if(!v)return 0;const neg=/^\(.*\)$/.test(v)||/^-/.test(v);const n=parseFloat(v.replace(/[^0-9.]/g,''));return isNaN(n)?0:(neg?-n:n)};
+function impStart(text,sel){
+  const rows=parseCSV(text.replace(/^﻿/,'')).filter(r=>r.some(c=>c.trim()));
+  if(rows.length<2)return 'That file has no transactions in it.';
+  const H=rows[0].map(h=>h.trim().toLowerCase()),ix=re=>H.findIndex(h=>re.test(h));
+  let iD=ix(/post|process/);if(iD<0||!/date/.test(H[iD]))iD=ix(/date/);
+  const iDesc=ix(/desc|memo|payee|narr/),iDeb=ix(/^debit/),iCre=ix(/^credit$|^credit amount/),iAmt=ix(/^amount/),iTy=ix(/credit or debit|^type$|dr\/cr|debit\/credit/),iSt=ix(/^status/),iAN=ix(/account number/),iName=ix(/account name/);
+  if(iD<0||iDesc<0||(iAmt<0&&iDeb<0&&iCre<0))return 'I could not recognize the columns in this file. The headers I saw were: '+rows[0].join(', ');
+  let key='';const out=[];
+  for(const r of rows.slice(1)){
+    if(!key){if(iAN>=0&&r[iAN])key=r[iAN].replace(/\D/g,'').slice(-4);else if(iName>=0&&r[iName])key=r[iName].trim().toUpperCase()}
+    if(iSt>=0&&r[iSt]&&!/posted/i.test(r[iSt]))continue;
+    const date=impDate(r[iD]);if(!date)continue;
+    let amt=0,dir='out';
+    if(iDeb>=0||iCre>=0){const dv=Math.abs(impNum(r[iDeb])),cv=Math.abs(impNum(r[iCre]));if(cv>0&&!(dv>0)){amt=cv;dir='in'}else{amt=dv;dir='out'}}
+    else{const a=impNum(r[iAmt]);amt=Math.abs(a);
+      if(iTy>=0&&r[iTy])dir=/^\s*c/i.test(r[iTy])?'in':'out';else dir=a<0?'out':'in'}
+    if(!(amt>0))continue;
+    const desc=(r[iDesc]||'').replace(/\s+/g,' ').trim();
+    const sm=desc.match(/\b(?:Transfer|Deposit|Withdrawal)\s+(?:to|from)\s+(S\d{3,5})\b/i);
+    const k=impKey(desc);
+    out.push({date,amt:Math.round(amt*100)/100,dir,desc,bd:desc.slice(0,200),key:k,note:sm?`Transfer ${dir==='out'?'to':'from'} ${sm[1].toUpperCase()}`:impTitle(k),type:sm?'transfer':(dir==='in'?'income':'expense'),share:sm?sm[1].toUpperCase():'',other:'',cat:impCat(desc,dir,k),userCat:false,on:true,touched:false,dup:'',hit:null});
+  }
+  if(!out.length)return 'I did not find any transactions in that file.';
+  const mk=key&&(S.accounts||[]).find(a=>a.ikey===key);
+  IMP={acct:mk?mk.id:sel,key,matched:!!mk,rows:out};
+  impOthers();impDups();return '';
+}
+function impOthers(){IMP.rows.forEach(r=>{if(r.share){const o=(S.accounts||[]).find(a=>a.share===r.share&&a.id!==IMP.acct);if(o&&!r.otherTouched)r.other=o.id;if(r.other===IMP.acct)r.other=''}})}
+function impDups(){
+  const A=IMP.acct,used=new Set();
+  IMP.rows.forEach(r=>{r.dup='';r.hit=null;
+    const isT=r.type==='transfer'&&r.other,ty=isT?'transfer':(r.dir==='out'?'expense':'income');let hit=null;
+    if(isT){const from=r.dir==='out'?A:r.other,to=r.dir==='out'?r.other:A;
+      hit=S.tx.find(x=>!used.has(x.id)&&x.type==='transfer'&&x.acct===from&&x.to===to&&Math.abs(x.amount-r.amt)<.005&&(x.src===A?(x.bd===r.bd&&x.date===r.date):Math.abs(dayDiff(x.date,r.date))<=3))}
+    else hit=S.tx.find(x=>!used.has(x.id)&&x.type===ty&&Math.abs(x.amount-r.amt)<.005&&(x.acct===A||!x.acct)&&(x.bd?(x.bd===r.bd&&x.date===r.date&&x.acct===A):Math.abs(dayDiff(x.date,r.date))<=2));
+    if(hit){used.add(hit.id);r.hit=hit.id;r.dup=(isT||hit.acct)?'have':'link'}
+    if(!r.touched)r.on=r.dup==='have'?false:r.dup==='link'?true:(r.type==='transfer'&&!r.other?false:true);
+  });
+}
+function impCommit(){
+  const A=IMP.acct,acc=S.accounts.find(a=>a.id===A);if(!acc){return}
+  S.rules=S.rules||{};
+  if(IMP.key)acc.ikey=IMP.key;
+  const who=acc.owner==='J'?'Both':S.people[+acc.owner]||'Both';
+  let added=0,linked=0,skipped=0;
+  IMP.rows.forEach(r=>{
+    if(r.share&&r.other){const o=S.accounts.find(a=>a.id===r.other);if(o)o.share=r.share}
+    if(r.userCat&&r.type!=='transfer')S.rules[r.key]=r.cat;
+    const hit=r.hit&&S.tx.find(x=>x.id===r.hit);
+    if(hit){if(!hit.bd){hit.bd=r.bd;hit.src=A}
+      if(r.dup==='link'&&r.on){if(!hit.acct)hit.acct=A;linked++}else skipped++;return}
+    if(!r.on){skipped++;return}
+    const base={id:uid(),date:r.date,amount:r.amt,note:r.note,bd:r.bd,src:A};
+    if(r.type==='transfer'&&r.other){S.tx.push(Object.assign(base,{type:'transfer',cat:'Transfer',who:'Both',acct:r.dir==='out'?A:r.other,to:r.dir==='out'?r.other:A}))}
+    else S.tx.push(Object.assign(base,{type:r.dir==='out'?'expense':'income',cat:r.cat||'Other',who,acct:A}));
+    added++;
+  });
+  IMPMSG=`Imported ${added} transaction${added===1?'':'s'}${linked?`, linked ${linked} you had already typed in to this account`:''}${skipped?`, skipped ${skipped}`:''}.`;
+  IMP=null;
+}
+function vImport(){
+  const acc=S.accounts||[];if(!acc.length)return '';
+  const opt=(v)=>acc.map(a=>`<option value="${a.id}"${a.id===v?' selected':''}>${esc(acctLabel(a))}</option>`).join('');
+  if(!IMP)return `<section class="card"><header><h2>Import from your bank</h2></header>
+   ${IMPMSG?`<p class="small pos" role="status" style="margin:0 0 10px">${esc(IMPMSG)}</p>`:''}${IMPERR?`<p class="small neg" role="alert" style="margin:0 0 10px">${esc(IMPERR)}</p>`:''}
+   <p class="small muted" style="margin:0 0 10px">Download a CSV from your credit union's website, pick the account it belongs to, then choose the file. You will review everything before anything is saved.</p>
+   <div class="inline"><div class="field w-l"><label for="impAcct">Account</label><select id="impAcct">${opt(impAcctSel||lastAcct||acc[0].id)}</select></div>
+   <div class="field w-l"><label for="impFile">CSV file</label><input id="impFile" type="file" accept=".csv,text/csv,.txt"></div></div></section>`;
+  const R=IMP.rows,n=R.filter(r=>r.on&&r.dup!=='have').length,have=R.filter(r=>r.dup==='have').length,need=R.filter(r=>r.type==='transfer'&&!r.other&&r.dup!=='have').length;
+  const cats=IMP_CATS();
+  const row=(r,i)=>{
+    const sign=r.dir==='in'?'+':'−',tag=r.dup==='have'?'<span class="pill">Already in the app</span>':r.dup==='link'?'<span class="pill warn">Matches one you typed</span>':r.type==='transfer'?`<span class="pill">Transfer · ${esc(r.share)}</span>`:'';
+    let sel='';
+    if(r.dup==='have')sel='';
+    else if(r.type==='transfer')sel=`<select data-iother="${i}" aria-label="Account for ${esc(r.share)}"><option value="">${r.dir==='out'?'To':'From'} which account? (${esc(r.share)})</option>${acc.filter(a=>a.id!==IMP.acct).map(a=>`<option value="${a.id}"${a.id===r.other?' selected':''}>${esc(acctLabel(a))}</option>`).join('')}</select>`;
+    else if(r.dup!=='link')sel=`<select data-icat="${i}" aria-label="Category">${(r.dir==='in'?INC_CATS:cats).map(c=>`<option${c===r.cat?' selected':''}>${c}</option>`).join('')}</select>`;
+    return `<div class="row imp ${r.dup==='have'?'dim':''}"><label class="check"><input type="checkbox" data-ion="${i}" ${r.on?'checked':''} ${r.dup==='have'?'disabled':''} aria-label="Include ${esc(r.note)}"></label>
+     <div class="grow"><div><b>${esc(r.note)}</b> ${tag}</div><div class="small muted">${dayLabel(r.date)} · ${esc(r.desc.slice(0,70))}</div></div>
+     <span class="num ${r.dir==='in'?'pos':''}">${sign}${usd2(r.amt)}</span>${sel}</div>`};
+  return `<section class="card"><header><h2>Review import</h2><span class="muted small num">${R.length} rows</span></header>
+   <div class="inline" style="margin-bottom:8px"><div class="field w-l"><label for="impAcct2">Importing into</label><select id="impAcct2">${opt(IMP.acct)}</select></div></div>
+   <p class="small muted" style="margin:0 0 8px">${IMP.matched?'Account picked from the account number in the file. ':IMP.key?'The app will remember this file belongs to the account you chose. ':''}${n} to import${have?`, ${have} already in the app`:''}.${need?` ${need} bank transfer${need===1?' needs':'s need'} an account picked (the code such as S0175 is a sub-account at your credit union). Pick one once and it is remembered.`:''}</p>
+   ${R.map(row).join('')}
+   <div class="inline" style="margin-top:12px"><button class="btn primary" data-act="impcommit">Import ${n} transaction${n===1?'':'s'}</button><button class="btn" data-act="impcancel">Cancel</button></div></section>`;
+}
+
 /* ---------- events ---------- */
 let txType='expense',confirmClear=false;
 document.addEventListener('click',e=>{
@@ -926,6 +1057,8 @@ document.addEventListener('click',e=>{
   if(a==='syncup')confirmSetup();
   else if(a==='syncempty'){S=empty();confirmSetup()}
   else if(a==='signout'){signOut();return}
+  else if(a==='impcommit')impCommit();
+  else if(a==='impcancel'){IMP=null;IMPERR=''}
   else if(a==='preset')applyPreset(b.dataset.p);
   else if(a==='bstep'){const c=b.dataset.cat;S.budget.limits[c]=Math.max(0,(S.budget.limits[c]||0)+(+b.dataset.d));S.budget.preset='custom'}
   else if(a==='useextra'){S.extra=Math.max(0,(S.budget.limits['Debt payment']||0)-sum(S.debts.filter(d=>d.balance>0),d=>d.min))}
@@ -967,6 +1100,13 @@ document.addEventListener('submit',e=>{
 });
 document.addEventListener('change',e=>{
   const t=e.target;
+  if(t.id==='impAcct'){impAcctSel=t.value;return}
+  if(t.id==='impFile'){const f=t.files&&t.files[0];if(!f)return;IMPMSG='';IMPERR='';
+    f.text().then(txt=>{IMPERR=impStart(txt,($('#impAcct')||{}).value||impAcctSel||lastAcct||'');render()}).catch(()=>{IMPERR='I could not read that file.';render()});return}
+  if(t.id==='impAcct2'&&IMP){IMP.acct=t.value;IMP.rows.forEach(r=>{r.otherTouched=false;r.other=''});impOthers();impDups();render();return}
+  if(t.dataset&&t.dataset.ion!=null&&t.dataset.ion!==''){const r=IMP.rows[+t.dataset.ion];r.on=t.checked;r.touched=true;render();return}
+  if(t.dataset&&t.dataset.icat!=null&&t.dataset.icat!==''){const r=IMP.rows[+t.dataset.icat];r.cat=t.value;r.userCat=true;render();return}
+  if(t.dataset&&t.dataset.iother!=null&&t.dataset.iother!==''){const r=IMP.rows[+t.dataset.iother];IMP.rows.forEach(q=>{if(q.share===r.share){q.other=t.value;q.otherTouched=true}});impDups();render();return}
   if(t.id==='extra'){S.extra=Math.max(0,parseFloat(t.value)||0);save();render()}
   else if(t.dataset&&t.dataset.ab){const a=S.accounts.find(x=>x.id===t.dataset.ab);a.opening=r2((a.opening||0)+(parseFloat(t.value)||0)-bal(a));a.updated=TODAY;save();render()}
   else if(t.dataset&&t.dataset.bacct){const b=S.bills.find(x=>x.id===t.dataset.bacct);b.acct=t.value;save();render()}
